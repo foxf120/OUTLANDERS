@@ -1,0 +1,58 @@
+name: Build Android APK
+on: [push, workflow_dispatch]
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      GODOT_VERSION: "4.3"
+    defaults:
+      run:
+        working-directory: outlanders
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip project
+        working-directory: .
+        run: unzip -q outlanders.zip
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Godot and export templates
+        run: |
+          base=https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable
+          wget -q $base/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip
+          wget -q $base/Godot_v${GODOT_VERSION}-stable_export_templates.tpz
+          unzip -q Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip -d $HOME/godot
+          mv $HOME/godot/Godot_v* $HOME/godot/godot
+          T=$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable
+          mkdir -p $T
+          unzip -q Godot_v${GODOT_VERSION}-stable_export_templates.tpz
+          mv templates/* $T/
+          rm -rf templates *.tpz *.zip
+      - name: Configure Android signing
+        run: |
+          keytool -genkeypair -keyalg RSA -keysize 2048 -validity 10000 -alias androiddebugkey \
+            -storepass android -keypass android -dname "CN=Android Debug" -keystore $HOME/debug.keystore
+          mkdir -p $HOME/.config/godot
+          printf '[gd_resource type="EditorSettings" format=3]\n\n[resource]\nexport/android/android_sdk_path = "%s"\nexport/android/java_sdk_path = "%s"\n' \
+            "$ANDROID_HOME" "$JAVA_HOME" > $HOME/.config/godot/editor_settings-4.3.tres
+      - name: Smoke test (import, host a game, run every action)
+        run: |
+          $HOME/godot/godot --headless --path . --import 2>&1 | tee import.log
+          timeout 120 $HOME/godot/godot --headless --path . -- --smoke 2>&1 | tee smoke.log
+          if grep -E "SCRIPT ERROR|Parse Error" import.log smoke.log; then exit 1; fi
+          grep "SMOKE OK" smoke.log
+      - name: Export APK
+        env:
+          GODOT_ANDROID_KEYSTORE_DEBUG_PATH: /home/runner/debug.keystore
+          GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
+          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
+        run: |
+          mkdir -p build
+          $HOME/godot/godot --headless --path . --export-debug Android build/outlanders.apk
+          test -s build/outlanders.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OUTLANDERS-apk
+          path: outlanders/build/outlanders.apk
